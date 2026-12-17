@@ -33,4 +33,6 @@ python3 scripts/test-intraday-runner.py
 npm run test:alerts
 ```
 
-工作流仓库对应 `python3 -m unittest discover -s intraday-alerts -p 'test*.py'`。离线测试使用显式样本，不伪造真实触发或手机送达证明。
+工作流仓库对应 `python3 intraday-alerts/test-intraday-runner.py`。离线测试使用显式样本，不伪造真实触发或手机送达证明。
+
+程序或工作流配置合并到main时，push事件只运行preflight和离线测试，不运行扫描或通知。手动workflow_dispatch也可在未启用定时变量时运行；定时schedule仍须ASHARE_EXTERNAL_ENABLED=true。测试文件名含连字符，必须直接运行，不能依赖unittest自动发现。
