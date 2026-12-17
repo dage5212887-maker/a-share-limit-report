@@ -21,8 +21,8 @@ concurrency:
   cancel-in-progress: false
 jobs:
   scan:
-    # No task or API call until the owner explicitly enables this repository variable.
-    if: vars.ASHARE_EXTERNAL_ENABLED == 'true'
+    # Manual setup verification is allowed while scheduled runs remain disabled.
+    if: github.event_name == 'workflow_dispatch' || vars.ASHARE_EXTERNAL_ENABLED == 'true'
     runs-on: ubuntu-latest
     timeout-minutes: 10
     steps:
