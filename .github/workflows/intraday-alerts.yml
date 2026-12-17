@@ -1,0 +1,39 @@
+name: A-share intraday alerts (no AI)
+on:
+  workflow_dispatch:
+    inputs:
+      mode:
+        description: preflight只读；shadow模拟；live正式（需站点开关）
+        required: true
+        default: preflight
+        type: choice
+        options: [preflight, shadow, live]
+  schedule:
+    # Beijing 09:30-11:30, 13:00-15:00, weekdays; backend checks actual calendar.
+    - cron: '30,40,50 1 * * 1-5'
+    - cron: '0,10,20,30,40,50 2,5,6 * * 1-5'
+    - cron: '0,10,20,30 3 * * 1-5'
+    - cron: '0 7 * * 1-5'
+permissions:
+  contents: read
+concurrency:
+  group: ashare-intraday-alerts
+  cancel-in-progress: false
+jobs:
+  scan:
+    # Manual setup verification is allowed while scheduled runs remain disabled.
+    if: github.event_name == 'workflow_dispatch' || vars.ASHARE_EXTERNAL_ENABLED == 'true'
+    runs-on: ubuntu-latest
+    timeout-minutes: 10
+    steps:
+      - uses: actions/checkout@11bd71901bbe5b1630ceea73d27597364c9af683 # v4.2.2
+        with:
+          persist-credentials: false
+          sparse-checkout: intraday-alerts
+      - name: Validate runner
+        run: python3 -m unittest discover -s intraday-alerts -p 'test*.py'
+      - name: Run bounded cloud scan
+        env:
+          ASHARE_SITE_SERVICE_TOKEN: ${{ secrets.ASHARE_SITE_SERVICE_TOKEN }}
+          ALERT_MODE: ${{ inputs.mode || vars.ASHARE_ALERT_MODE || 'shadow' }}
+        run: python3 intraday-alerts/run-intraday-alerts.py --mode "$ALERT_MODE"
