@@ -1,5 +1,8 @@
 name: A-share intraday alerts (no AI)
 on:
+  push:
+    branches: [main]
+    paths: ['.github/workflows/intraday-alerts.yml', 'intraday-alerts/**']
   workflow_dispatch:
     inputs:
       mode:
@@ -22,7 +25,7 @@ concurrency:
 jobs:
   scan:
     # Manual setup verification is allowed while scheduled runs remain disabled.
-    if: github.event_name == 'workflow_dispatch' || vars.ASHARE_EXTERNAL_ENABLED == 'true'
+    if: github.event_name == 'push' || github.event_name == 'workflow_dispatch' || vars.ASHARE_EXTERNAL_ENABLED == 'true'
     runs-on: ubuntu-latest
     timeout-minutes: 10
     steps:
@@ -35,5 +38,5 @@ jobs:
       - name: Run bounded cloud scan
         env:
           ASHARE_SITE_SERVICE_TOKEN: ${{ secrets.ASHARE_SITE_SERVICE_TOKEN }}
-          ALERT_MODE: ${{ inputs.mode || vars.ASHARE_ALERT_MODE || 'shadow' }}
+          ALERT_MODE: ${{ github.event_name == 'push' && 'preflight' || inputs.mode || vars.ASHARE_ALERT_MODE || 'shadow' }}
         run: python3 intraday-alerts/run-intraday-alerts.py --mode "$ALERT_MODE"
