@@ -35,6 +35,16 @@ jobs:
           sparse-checkout: intraday-alerts
       - name: Validate runner
         run: python3 intraday-alerts/test-intraday-runner.py
+      - name: Report scheduler settings
+        env:
+          SCHEDULE_ENABLED: ${{ vars.ASHARE_EXTERNAL_ENABLED }}
+          SCHEDULE_MODE: ${{ vars.ASHARE_ALERT_MODE }}
+        run: |
+          python3 - <<'PY'
+          import json, os
+          mode = os.environ.get('SCHEDULE_MODE') or 'shadow'
+          print(json.dumps({'scheduleEnabled': os.environ.get('SCHEDULE_ENABLED') == 'true', 'scheduleMode': mode if mode in ('shadow', 'live') else 'invalid'}))
+          PY
       - name: Run bounded cloud scan
         env:
           ASHARE_SITE_SERVICE_TOKEN: ${{ secrets.ASHARE_SITE_SERVICE_TOKEN }}
