@@ -105,13 +105,21 @@ def safe_summary(data):
 
 def run(client, mode='preflight', budget=480, emit=lambda d: print(json.dumps(d, ensure_ascii=False), flush=True)):
     started = client.clock()
-    if not in_session(client.now()):
+    if mode != 'preflight' and not in_session(client.now()):
         emit({'skipped': 'outside trading sessions', 'modelCalls': 0})
         return
     deadline = started + budget
     status = client.request('/api/alerts/status', deadline)
     pool = status.get('pool') or {}
     today = client.now().astimezone(CN).date().isoformat()
+    if mode == 'preflight':
+        if 'external' not in status or not isinstance(status.get('settings', {}).get('enabled'), bool):
+            raise RunnerError('Private Site access / external driver response invalid')
+        emit({'mode': mode, 'accessVerified': True, 'poolReady': not pool.get('error') and pool.get('tradeDate') == today,
+              'poolTotal': pool.get('total'), 'historyAsOf': pool.get('historyAsOf'),
+              'sessionActive': pool.get('sessionActive') is True, 'modelCalls': 0,
+              'notificationsSent': 0, 'scanPerformed': False})
+        return
     if pool.get('error') or pool.get('tradeDate') != today:
         raise RunnerError('Trading calendar / precomputed pool not ready; no history collection started')
     if pool.get('sessionActive') is not True:
@@ -119,11 +127,6 @@ def run(client, mode='preflight', budget=480, emit=lambda d: print(json.dumps(d,
         return
     if status.get('settings', {}).get('enabled') is not True:
         emit({'skipped': 'Site alerts are paused', 'modelCalls': 0})
-        return
-    if mode == 'preflight':
-        emit({'mode': mode, 'ready': True, 'poolTotal': pool.get('total'),
-              'historyAsOf': pool.get('historyAsOf'), 'modelCalls': 0,
-              'notificationsSent': 0, 'scanPerformed': False})
         return
     if mode == 'live' and status.get('external', {}).get('config', {}).get('enabled') is not True:
         raise RunnerError('External live execution has not been enabled on the Site')
@@ -161,7 +164,7 @@ def main():
     parser = argparse.ArgumentParser(description=__doc__)
     parser.add_argument('--mode', choices=('preflight', 'shadow', 'live'), default='preflight')
     args = parser.parse_args()
-    if not in_session(dt.datetime.now(CN)):
+    if args.mode != 'preflight' and not in_session(dt.datetime.now(CN)):
         print(json.dumps({'skipped': 'outside trading sessions', 'modelCalls': 0}))
         return 0
     if os.environ.get('ASHARE_SITE_ORIGIN', ORIGIN) != ORIGIN:

@@ -32,6 +32,12 @@ class RunnerTests(unittest.TestCase):
     def test_preflight_no_post(self):
         c = FakeClient([READY]); logs = []; r.run(c, emit=logs.append)
         self.assertEqual(len(c.calls), 1); self.assertIsNone(c.calls[0][1]); self.assertFalse(logs[0]['scanPerformed'])
+    def test_off_session_preflight_verifies_access(self):
+        c = FakeClient([READY], NOW.replace(hour=16)); logs = []; r.run(c, 'preflight', emit=logs.append)
+        self.assertEqual(len(c.calls), 1); self.assertTrue(logs[0]['accessVerified']); self.assertFalse(logs[0]['scanPerformed'])
+    def test_preflight_rejects_unexpected_response(self):
+        c = FakeClient([{'error': 'unexpected'}])
+        with self.assertRaises(r.RunnerError): r.run(c, 'preflight', emit=lambda _: None)
     def test_stale_pool_blocks_without_history(self):
         c = FakeClient([{**READY, 'pool': {**READY['pool'], 'tradeDate': '2026-12-16'}}])
         with self.assertRaises(r.RunnerError): r.run(c, 'live', emit=lambda _: None)

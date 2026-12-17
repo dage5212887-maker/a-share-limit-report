@@ -11,8 +11,8 @@ GitHub仓库新增目录 `intraday-alerts/`，程序不需要第三方Python依�
 ## 配置步骤
 
 1. 保留原报告文件；合并新增程序及工作流。
-2. 在仓库 Settings → Secrets and variables → Actions 添加私有站点支持的服务访问凭据 `ASHARE_SITE_SERVICE_TOKEN`（Secret）。不能使用GitHub Token或PushPlus Token代替。凭据只允许请求指定站点，禁止放进代码、日志、聊天、报告或GitHub变量。保持站点仅所有者可见；不为调度改成公开站点。
-3. 添加变量 `ASHARE_EXTERNAL_ENABLED=true`、`ASHARE_ALERT_MODE=shadow`。手动运行preflight验证实际访问，再运行shadow并读回 `external.lastRun`；只有真实交易时段才扫描，休市/午休跳过。非交易时段成功跳过不等于完成行情与通知验证。
+2. 在仓库 Settings → Secrets and variables → Actions 添加私有站点支持的服务访问凭据 `ASHARE_SITE_SERVICE_TOKEN`（Secret）。先用站点所有者账号打开私有预警页，展开「独立程序开关」，点击「复制站点访问密钥」，直接粘贴到GitHub的Secret框。只在主动点击时读取，不在页面正文、状态接口或聊天显示；未登录、其他账号、仅服务访问和跨站请求均不可复制。不能使用GitHub Token或PushPlus Token代替。凭据只允许请求指定站点，禁止放进代码、日志、聊天、报告或GitHub变量。保持站点仅所有者可见；不为调度改成公开站点。
+3. 添加变量 `ASHARE_EXTERNAL_ENABLED=true`、`ASHARE_ALERT_MODE=shadow`。手动运行preflight验证实际访问，再运行shadow并读回 `external.lastRun`；preflight可在盘后只读验证访问；shadow/live只有真实交易时段才扫描，休市/午休跳过。非交易时段成功跳过不等于完成行情与通知验证。
 4. 核对模拟扫描覆盖数、真实行情完整性、`historyDownloads:0`、正式历史未改、通知未发送。核验后开启站点独立正式执行开关，再将 `ASHARE_ALERT_MODE=live`。保留同股同日同级的生产去重记录。
 5. 停止时先设置 `ASHARE_EXTERNAL_ENABLED=false`，并关闭站点external-config开关；已在运行的作业须取消。不要恢复原AI定时任务。
 
