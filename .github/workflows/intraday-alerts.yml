@@ -31,7 +31,7 @@ jobs:
           persist-credentials: false
           sparse-checkout: intraday-alerts
       - name: Validate runner
-        run: python3 -m unittest discover -s intraday-alerts -p 'test*.py'
+        run: python3 intraday-alerts/test-intraday-runner.py
       - name: Run bounded cloud scan
         env:
           ASHARE_SITE_SERVICE_TOKEN: ${{ secrets.ASHARE_SITE_SERVICE_TOKEN }}
