@@ -17,6 +17,7 @@ from zoneinfo import ZoneInfo
 
 ORIGIN = 'https://ashare-pattern-observatory.racingbough.chatgpt.site'
 CN = ZoneInfo('Asia/Shanghai')
+SCAN_INTERVAL_SECONDS = 300
 
 
 class RunnerError(Exception):
@@ -99,11 +100,11 @@ def safe_summary(data):
     health = data.get('health') or {}
     return {**{k: data.get(k) for k in (
         'mode', 'done', 'next', 'total', 'emitted', 'skipped', 'busy', 'cooldown',
-        'historyDownloads', 'batchesProcessed', 'driverElapsedMs')},
+        'historyDownloads', 'batchesProcessed', 'driverElapsedMs', 'checked', 'performance')},
         'health': {k: health.get(k) for k in ('status', 'checked', 'total', 'counts', 'issues', 'newIssues')}}
 
 
-def run(client, mode='preflight', budget=480, emit=lambda d: print(json.dumps(d, ensure_ascii=False), flush=True)):
+def run(client, mode='preflight', budget=240, emit=lambda d: print(json.dumps(d, ensure_ascii=False), flush=True)):
     started = client.clock()
     if mode != 'preflight' and not in_session(client.now()):
         emit({'skipped': 'outside trading sessions', 'modelCalls': 0})
@@ -111,13 +112,15 @@ def run(client, mode='preflight', budget=480, emit=lambda d: print(json.dumps(d,
     deadline = started + budget
     status = client.request('/api/alerts/status', deadline)
     pool = status.get('pool') or {}
+    if status.get('settings', {}).get('intervalSeconds') != SCAN_INTERVAL_SECONDS:
+        raise RunnerError('Site scan interval is not 300 seconds; finish backend upgrade first')
     today = client.now().astimezone(CN).date().isoformat()
     if mode == 'preflight':
         if 'external' not in status or not isinstance(status.get('settings', {}).get('enabled'), bool):
             raise RunnerError('Private Site access / external driver response invalid')
         emit({'mode': mode, 'accessVerified': True, 'poolReady': not pool.get('error') and pool.get('tradeDate') == today,
               'poolTotal': pool.get('total'), 'historyAsOf': pool.get('historyAsOf'),
-              'sessionActive': pool.get('sessionActive') is True, 'modelCalls': 0,
+              'sessionActive': pool.get('sessionActive') is True, 'backendIntervalSeconds': status.get('settings', {}).get('intervalSeconds'), 'modelCalls': 0,
               'notificationsSent': 0, 'scanPerformed': False})
         return
     if pool.get('error') or pool.get('tradeDate') != today:
@@ -131,10 +134,17 @@ def run(client, mode='preflight', budget=480, emit=lambda d: print(json.dumps(d,
     if mode == 'live' and status.get('external', {}).get('config', {}).get('enabled') is not True:
         raise RunnerError('External live execution has not been enabled on the Site')
     emitted, calls, backoffs = 0, 0, 0
-    while client.clock() < deadline - 3:
+    previous_call_seconds, continuation = 0, False
+    while True:
+        # Reserve time for persisted-progress readback and the next five-minute job.
+        if deadline - client.clock() < max(15, previous_call_seconds * 1.25 + 10):
+            continuation = True
+            break
         if not in_session(client.now()):
             break
-        data = client.request('/api/alerts/external-drive', deadline, {'mode': mode})
+        call_started = client.clock()
+        data = client.request('/api/alerts/external-drive', deadline - 10, {'mode': mode})
+        previous_call_seconds = max(0, client.clock() - call_started)
         calls += 1
         emitted += data.get('emitted') or 0
         emit(safe_summary(data))
@@ -148,15 +158,14 @@ def run(client, mode='preflight', budget=480, emit=lambda d: print(json.dumps(d,
             if backoffs > 2 or delay is None or delay + 3 >= deadline - client.clock():
                 raise RunnerError('Backend busy/backoff; checkpoint retained for next schedule')
             client.sleep(max(2, delay))
-    else:
-        raise RunnerError('Cycle budget exhausted; checkpoint retained for next schedule')
     # Read persisted progress; traversal completion does not imply healthy data.
     status = client.request('/api/alerts/status', deadline)
     saved = status.get('external', {}).get('lastRun') or {}
     if calls and saved.get('mode') != mode:
         raise RunnerError('External checkpoint readback failed')
     emit({'mode': mode, 'driverCalls': calls, 'emitted': emitted,
-          'elapsedSeconds': round(client.clock() - started, 2), 'modelCalls': 0,
+          'elapsedSeconds': round(client.clock() - started, 2), 'budgetSeconds': budget,
+          'continuationPending': continuation and saved.get('done') is not True, 'modelCalls': 0,
           'checkpoint': safe_summary(saved)})
 
 

@@ -11,7 +11,7 @@ spec = importlib.util.spec_from_file_location('runner', Path(__file__).with_name
 r = importlib.util.module_from_spec(spec)
 spec.loader.exec_module(r)
 NOW = dt.datetime(2026, 12, 17, 10, 0, tzinfo=r.CN)
-READY = {'pool': {'tradeDate': '2026-12-17', 'historyAsOf': '2026-12-16', 'total': 74, 'sessionActive': True}, 'settings': {'enabled': True}, 'external': {'config': {'enabled': True}}}
+READY = {'pool': {'tradeDate': '2026-12-17', 'historyAsOf': '2026-12-16', 'total': 74, 'sessionActive': True}, 'settings': {'enabled': True, 'intervalSeconds': 300}, 'external': {'config': {'enabled': True}}}
 
 
 class FakeClient:
@@ -38,6 +38,10 @@ class RunnerTests(unittest.TestCase):
     def test_preflight_rejects_unexpected_response(self):
         c = FakeClient([{'error': 'unexpected'}])
         with self.assertRaises(r.RunnerError): r.run(c, 'preflight', emit=lambda _: None)
+    def test_old_backend_cooldown_cannot_silently_defeat_five_minute_schedule(self):
+        c = FakeClient([{**READY, 'settings': {'enabled': True, 'intervalSeconds': 600}}])
+        with self.assertRaisesRegex(r.RunnerError, 'not 300 seconds'): r.run(c, 'shadow', emit=lambda _: None)
+        self.assertEqual(len(c.calls), 1)
     def test_stale_pool_blocks_without_history(self):
         c = FakeClient([{**READY, 'pool': {**READY['pool'], 'tradeDate': '2026-12-16'}}])
         with self.assertRaises(r.RunnerError): r.run(c, 'live', emit=lambda _: None)
@@ -63,6 +67,17 @@ class RunnerTests(unittest.TestCase):
         c = FakeClient([READY, {'busy': True, 'retryAt': (NOW + dt.timedelta(seconds=600)).isoformat()}])
         with self.assertRaises(r.RunnerError): r.run(c, 'live', emit=lambda _: None)
         self.assertEqual(c.waits, [])
+    def test_time_budget_reads_checkpoint_and_continues_next_schedule(self):
+        saved = {'mode': 'shadow', 'done': False, 'next': 24, 'total': 74}
+        class SlowClient(FakeClient):
+            def request(self, path, deadline, body=None):
+                result = super().request(path, deadline, body)
+                if body: self.elapsed += 39
+                return result
+        c = SlowClient([READY, saved, {'external': {'lastRun': saved}}]); logs = []
+        r.run(c, 'shadow', budget=80, emit=logs.append)
+        self.assertTrue(logs[-1]['continuationPending']); self.assertEqual(logs[-1]['checkpoint']['next'], 24)
+        self.assertEqual(len(c.calls), 3); self.assertLess(c.elapsed, 80)
     def test_http_auth_failure_redacted_no_retry(self):
         class Opener:
             def open(self, request, timeout):
