@@ -108,4 +108,32 @@ class RunnerTests(unittest.TestCase):
         self.assertTrue(c.request('/api/alerts/status', 480)['done']); self.assertEqual(waits, [15])
 
 
+class ContinuationRunnerTests(unittest.TestCase):
+    def test_continuation_preflight_read_only(self):
+        c = FakeClient([{'settings': {}, 'counts': {}}]); r.run_continuation(c, emit=lambda _: None)
+        self.assertEqual(c.calls[0], ('/api/continuation/status?mode=shadow', None))
+    def test_closed_calendar_never_scans(self):
+        c = FakeClient([{'tradeDate':'2026-12-16'}])
+        with self.assertRaises(r.RunnerError): r.run_continuation(c, 'live', emit=lambda _: None)
+        self.assertEqual(len(c.calls), 1)
+    def test_continuation_checkpoint_readback(self):
+        c=FakeClient([{'tradeDate':'2026-12-17','initialized':True}, {'done':True,'mode':'shadow'}, {'lastRun':{'done':True}}])
+        r.run_continuation(c,'shadow',emit=lambda _:None)
+        self.assertEqual(c.calls[1],('/api/continuation/drive',{'mode':'shadow'}))
+        self.assertIsNone(c.calls[-1][1])
+    def test_legacy_error_does_not_starve_continuation(self):
+        c=FakeClient([{'error':'old pool failed'},{'settings':{},'counts':{}}])
+        with self.assertRaises(r.RunnerError):r.run_all(c,emit=lambda _:None)
+        self.assertEqual(c.calls[-1][0],'/api/continuation/status?mode=shadow')
+    def test_session_no_lunch_or_holiday_requests(self):
+        for now in [NOW.replace(hour=12,minute=0),NOW.replace(day=19)]:
+            c=FakeClient([],now);r.run_session(c,'shadow',emit=lambda _:None);self.assertEqual(c.calls,[])
+    def test_persistent_session_exits_and_waits_short(self):
+        from unittest.mock import patch
+        c=FakeClient([],NOW.replace(hour=11,minute=24))
+        cycles=[]
+        def cycle(client,mode,emit):cycles.append(client.now());client.elapsed+=2
+        with patch.object(r,'run_all',cycle):r.run_session(c,'shadow',emit=lambda _:None)
+        self.assertEqual(len(cycles),2);self.assertTrue(all(v<=60 for v in c.waits))
+
 if __name__ == '__main__': unittest.main()

@@ -169,11 +169,80 @@ def run(client, mode='preflight', budget=240, emit=lambda d: print(json.dumps(d,
           'checkpoint': safe_summary(saved)})
 
 
+def run_continuation(client, mode='preflight', budget=115, emit=lambda d: print(json.dumps(d, ensure_ascii=False), flush=True)):
+    deadline = client.clock() + budget
+    status = client.request('/api/continuation/status?mode=' + ('shadow' if mode == 'preflight' else mode), deadline)
+    if mode == 'preflight':
+        if not isinstance(status.get('settings'), dict) or not isinstance(status.get('counts'), dict):
+            raise RunnerError('Continuation response invalid')
+        emit({'continuationAccessVerified': True, 'modelCalls': 0, 'notificationsSent': 0})
+        return
+    today = client.now().astimezone(CN).date().isoformat()
+    if not in_session(client.now()) or status.get('tradeDate') != today:
+        raise RunnerError('Continuation calendar not ready; no history download started')
+    if not status.get('initialized'):
+        client.request('/api/continuation/sync', deadline, {})
+    calls = 0
+    while deadline - client.clock() > 55 and in_session(client.now()):
+        data = client.request('/api/continuation/drive', deadline - 5, {'mode': mode})
+        calls += 1
+        emit({'pool': 'continuation', **safe_summary(data), 'modelCalls': 0})
+        if data.get('error'):
+            raise RunnerError('Continuation backend failed')
+        if any(data.get(k) for k in ('done', 'skipped', 'cooldown', 'busy', 'retryAt')):
+            break
+    saved = client.request('/api/continuation/status?mode=' + mode, deadline)
+    emit({'pool': 'continuation', 'calls': calls, 'checkpoint': safe_summary(saved.get('lastRun') or {}), 'modelCalls': 0})
+
+
+def run_all(client, mode='preflight', emit=lambda d: print(json.dumps(d, ensure_ascii=False), flush=True)):
+    if mode != 'preflight' and not in_session(client.now()):
+        emit({'skipped': 'outside trading sessions', 'modelCalls': 0})
+        return
+    errors = []
+    # Separate budgets prevent one pool from starving the other. Existing server
+    # checkpoints resume uncompleted stocks in the next cycle.
+    for task in (run, run_continuation):
+        try:
+            task(client, mode, budget=115, emit=emit)
+        except RunnerError as error:
+            errors.append(str(error))
+            emit({'poolFailed': task.__name__, 'reason': str(error), 'modelCalls': 0})
+    if errors:
+        raise RunnerError('; '.join(errors))
+
+
+def run_session(client, mode, emit=lambda d: print(json.dumps(d, ensure_ascii=False), flush=True)):
+    start = client.now().astimezone(CN)
+    minute = start.hour * 60 + start.minute
+    if start.weekday() >= 5 or not (550 <= minute <= 690 or 760 <= minute <= 900):
+        emit({'skipped': 'outside session wake window', 'modelCalls': 0})
+        return
+    end_minute = 691 if minute < 720 else 901
+    deadline = client.clock() + 3 * 3600
+    while client.clock() < deadline:
+        now = client.now().astimezone(CN)
+        current = now.hour * 60 + now.minute
+        if now.date() != start.date() or current >= end_minute:
+            return
+        cycle = client.clock()
+        if in_session(now):
+            try:
+                run_all(client, mode, emit)
+            except RunnerError as error:
+                emit({'cycleFailed': str(error), 'checkpointRetained': True, 'modelCalls': 0})
+        # Short waits allow shutdown; no model is used by this process.
+        target = cycle + (SCAN_INTERVAL_SECONDS if in_session(now) else 60)
+        while client.clock() < min(target, deadline):
+            client.sleep(min(60, target - client.clock(), deadline - client.clock()))
+
+
 def main():
     parser = argparse.ArgumentParser(description=__doc__)
     parser.add_argument('--mode', choices=('preflight', 'shadow', 'live'), default='preflight')
+    parser.add_argument('--session', action='store_true', help='Keep the existing scheduled job alive for this trading session')
     args = parser.parse_args()
-    if args.mode != 'preflight' and not in_session(dt.datetime.now(CN)):
+    if not args.session and args.mode != 'preflight' and not in_session(dt.datetime.now(CN)):
         print(json.dumps({'skipped': 'outside trading sessions', 'modelCalls': 0}))
         return 0
     if os.environ.get('ASHARE_SITE_ORIGIN', ORIGIN) != ORIGIN:
@@ -181,7 +250,10 @@ def main():
     token = os.environ.get('ASHARE_SITE_SERVICE_TOKEN', '')
     if not token:
         raise RunnerError('Missing ASHARE_SITE_SERVICE_TOKEN')
-    run(Client(token), args.mode)
+    if args.session and args.mode != 'preflight':
+        run_session(Client(token), args.mode)
+    else:
+        run_all(Client(token), args.mode)
     return 0
 
 

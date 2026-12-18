@@ -13,6 +13,8 @@ on:
         options: [preflight, shadow, live]
   schedule:
     # Beijing 09:30-11:30, 13:00-15:00, weekdays; backend checks actual calendar.
+    - cron: '10 1 * * 1-5'
+    - cron: '40 4 * * 1-5'
     - cron: '30,35,40,45,50,55 1 * * 1-5'
     - cron: '*/5 2,5,6 * * 1-5'
     - cron: '0,5,10,15,20,25,30 3 * * 1-5'
@@ -27,7 +29,7 @@ jobs:
     # Manual setup verification is allowed while scheduled runs remain disabled.
     if: github.event_name == 'push' || github.event_name == 'workflow_dispatch' || vars.ASHARE_EXTERNAL_ENABLED == 'true'
     runs-on: ubuntu-latest
-    timeout-minutes: 5
+    timeout-minutes: 190
     steps:
       - uses: actions/checkout@11bd71901bbe5b1630ceea73d27597364c9af683 # v4.2.2
         with:
@@ -49,4 +51,10 @@ jobs:
         env:
           ASHARE_SITE_SERVICE_TOKEN: ${{ secrets.ASHARE_SITE_SERVICE_TOKEN }}
           ALERT_MODE: ${{ github.event_name == 'push' && 'preflight' || inputs.mode || vars.ASHARE_ALERT_MODE || 'shadow' }}
-        run: python3 intraday-alerts/run-intraday-alerts.py --mode "$ALERT_MODE"
+          EVENT_NAME: ${{ github.event_name }}
+        run: |
+          if [ "$EVENT_NAME" = schedule ]; then
+            python3 intraday-alerts/run-intraday-alerts.py --mode "$ALERT_MODE" --session
+          else
+            python3 intraday-alerts/run-intraday-alerts.py --mode "$ALERT_MODE"
+          fi
