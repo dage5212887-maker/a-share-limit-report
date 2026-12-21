@@ -215,11 +215,17 @@ def run_all(client, mode='preflight', emit=lambda d: print(json.dumps(d, ensure_
 def run_session(client, mode, emit=lambda d: print(json.dumps(d, ensure_ascii=False), flush=True)):
     start = client.now().astimezone(CN)
     minute = start.hour * 60 + start.minute
-    if start.weekday() >= 5 or not (550 <= minute <= 690 or 760 <= minute <= 900):
+    if start.weekday() >= 5 or not (550 <= minute <= 900):
         emit({'skipped': 'outside session wake window', 'modelCalls': 0})
         return
-    end_minute = 691 if minute < 720 else 901
-    deadline = client.clock() + 3 * 3600
+    # One acquired runner covers both sessions. Never depend on a second cron
+    # wake-up at lunch; wait locally without Site calls until trading resumes.
+    end_minute = 901
+    close = start.replace(hour=15, minute=1, second=0, microsecond=0)
+    deadline = client.clock() + min((close - start).total_seconds(), 355 * 60)
+    emit({'sessionScope': 'through-afternoon-close', 'startedAt': start.isoformat(),
+          'stopAt': close.isoformat(), 'intervalSeconds': SCAN_INTERVAL_SECONDS,
+          'lunchRequests': 0, 'modelCalls': 0})
     while client.clock() < deadline:
         now = client.now().astimezone(CN)
         current = now.hour * 60 + now.minute
@@ -240,7 +246,7 @@ def run_session(client, mode, emit=lambda d: print(json.dumps(d, ensure_ascii=Fa
 def main():
     parser = argparse.ArgumentParser(description=__doc__)
     parser.add_argument('--mode', choices=('preflight', 'shadow', 'live'), default='preflight')
-    parser.add_argument('--session', action='store_true', help='Keep the existing scheduled job alive for this trading session')
+    parser.add_argument('--session', action='store_true', help='Keep the existing scheduled job through 15:01; wait without requests at lunch')
     args = parser.parse_args()
     if not args.session and args.mode != 'preflight' and not in_session(dt.datetime.now(CN)):
         print(json.dumps({'skipped': 'outside trading sessions', 'modelCalls': 0}))

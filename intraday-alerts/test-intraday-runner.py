@@ -125,15 +125,27 @@ class ContinuationRunnerTests(unittest.TestCase):
         c=FakeClient([{'error':'old pool failed'},{'settings':{},'counts':{}}])
         with self.assertRaises(r.RunnerError):r.run_all(c,emit=lambda _:None)
         self.assertEqual(c.calls[-1][0],'/api/continuation/status?mode=shadow')
-    def test_session_no_lunch_or_holiday_requests(self):
-        for now in [NOW.replace(hour=12,minute=0),NOW.replace(day=19)]:
+    def test_session_weekend_or_after_close_never_requests(self):
+        for now in [NOW.replace(day=19),NOW.replace(hour=15,minute=1),NOW.replace(hour=9,minute=9)]:
             c=FakeClient([],now);r.run_session(c,'shadow',emit=lambda _:None);self.assertEqual(c.calls,[])
-    def test_persistent_session_exits_and_waits_short(self):
+    def simulated_session(self, hour, minute):
         from unittest.mock import patch
-        c=FakeClient([],NOW.replace(hour=11,minute=24))
-        cycles=[]
-        def cycle(client,mode,emit):cycles.append(client.now());client.elapsed+=2
-        with patch.object(r,'run_all',cycle):r.run_session(c,'shadow',emit=lambda _:None)
-        self.assertEqual(len(cycles),2);self.assertTrue(all(v<=60 for v in c.waits))
+        c=FakeClient([],NOW.replace(hour=hour,minute=minute));cycles=[];logs=[]
+        def cycle(client,mode,emit):cycles.append((client.now(),mode));client.elapsed+=2
+        with patch.object(r,'run_all',cycle):r.run_session(c,'shadow',emit=logs.append)
+        self.assertEqual(c.calls,[]);self.assertTrue(all(v<=60 for v in c.waits));self.assertLess(c.elapsed,356*60)
+        self.assertEqual(logs[0]['sessionScope'],'through-afternoon-close')
+        return c,cycles
+    def test_morning_runner_survives_lunch_and_resumes_afternoon(self):
+        c,cycles=self.simulated_session(11,24)
+        self.assertTrue(any(t.hour==11 for t,_ in cycles));self.assertTrue(any(t.hour==13 and t.minute<=4 for t,_ in cycles))
+        self.assertTrue(any(t.hour==14 for t,_ in cycles));self.assertFalse(any(t.hour==12 or t.hour==11 and t.minute>30 for t,_ in cycles))
+        self.assertTrue(all(mode=='shadow' for _,mode in cycles));self.assertEqual(c.now().hour,15);self.assertEqual(c.now().minute,1)
+    def test_lunch_start_waits_without_requests_then_covers_afternoon(self):
+        _,cycles=self.simulated_session(12,0);self.assertGreater(len(cycles),0);self.assertEqual(cycles[0][0].hour,13)
+    def test_premarket_wake_covers_both_sessions_inside_job_limit(self):
+        _,cycles=self.simulated_session(9,10);self.assertEqual(cycles[0][0].hour,9);self.assertEqual(cycles[0][0].minute,30)
+        self.assertTrue(any(t.hour==14 for t,_ in cycles));self.assertLessEqual(len(cycles),50)
+
 
 if __name__ == '__main__': unittest.main()

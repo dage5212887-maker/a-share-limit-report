@@ -12,7 +12,7 @@ on:
         type: choice
         options: [preflight, shadow, live]
       session:
-        description: 持续检查当前上午或下午交易时段，休市自动退出
+        description: 启动后持续至15:01；午休本地等待不请求行情
         required: true
         default: true
         type: boolean
@@ -34,7 +34,7 @@ jobs:
     # Manual setup verification is allowed while scheduled runs remain disabled.
     if: github.event_name == 'push' || github.event_name == 'workflow_dispatch' || vars.ASHARE_EXTERNAL_ENABLED == 'true'
     runs-on: ubuntu-latest
-    timeout-minutes: 190
+    timeout-minutes: 360
     steps:
       - uses: actions/checkout@11bd71901bbe5b1630ceea73d27597364c9af683 # v4.2.2
         with:
