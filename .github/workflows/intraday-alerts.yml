@@ -45,17 +45,16 @@ jobs:
       - name: Report scheduler settings
         env:
           SCHEDULE_ENABLED: ${{ vars.ASHARE_EXTERNAL_ENABLED }}
-          SCHEDULE_MODE: ${{ vars.ASHARE_ALERT_MODE }}
+          LEGACY_SCHEDULE_MODE: ${{ vars.ASHARE_ALERT_MODE }}
         run: |
           python3 - <<'PY'
           import json, os
-          mode = os.environ.get('SCHEDULE_MODE') or 'shadow'
-          print(json.dumps({'scheduleEnabled': os.environ.get('SCHEDULE_ENABLED') == 'true', 'scheduleMode': mode if mode in ('shadow', 'live') else 'invalid'}))
+          print(json.dumps({'scheduleEnabled': os.environ.get('SCHEDULE_ENABLED') == 'true', 'scheduleMode': 'live', 'modeSource': 'workflow configuration; Site permission is required', 'legacyModeVariable': os.environ.get('LEGACY_SCHEDULE_MODE')}))
           PY
       - name: Run bounded cloud scan
         env:
           ASHARE_SITE_SERVICE_TOKEN: ${{ secrets.ASHARE_SITE_SERVICE_TOKEN }}
-          ALERT_MODE: ${{ github.event_name == 'push' && 'preflight' || inputs.mode || vars.ASHARE_ALERT_MODE || 'shadow' }}
+          ALERT_MODE: ${{ github.event_name == 'push' && 'preflight' || inputs.mode || 'live' }}
           EVENT_NAME: ${{ github.event_name }}
           SESSION_REQUESTED: ${{ inputs.session || false }}
         run: |
