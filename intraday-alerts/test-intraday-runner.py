@@ -148,4 +148,20 @@ class ContinuationRunnerTests(unittest.TestCase):
         self.assertTrue(any(t.hour==14 for t,_ in cycles));self.assertLessEqual(len(cycles),50)
 
 
+class NotificationDrainTests(unittest.TestCase):
+    def test_queue_drain_uses_no_quote_or_history_endpoints(self):
+        c=FakeClient([{'pending':2,'nextAt':(NOW+dt.timedelta(seconds=15)).isoformat()}]);logs=[]
+        pending,delay=r.drain_notifications(c,logs.append)
+        self.assertEqual(pending,2);self.assertGreaterEqual(delay,15)
+        self.assertEqual(c.calls,[('/api/alerts/notification-drain',{})]);self.assertEqual(logs[0]['modelCalls'],0)
+    def test_account_block_does_not_poll_provider_again(self):
+        c=FakeClient([{'pending':20,'blockedUntil':'2026-12-18T00:00:00+08:00'}])
+        pending,_=r.drain_notifications(c,lambda _:None);self.assertEqual(pending,0)
+    def test_live_wait_drains_without_another_market_scan(self):
+        from unittest.mock import patch
+        c=FakeClient([{'pending':2},{'pending':0}],NOW.replace(hour=14,minute=59));cycles=[]
+        with patch.object(r,'run_all',lambda *args:cycles.append(c.now())):r.run_session(c,'live',emit=lambda _:None)
+        self.assertEqual(len(cycles),1);self.assertEqual(len(c.calls),2)
+        self.assertTrue(all(path=='/api/alerts/notification-drain' for path,_ in c.calls))
+
 if __name__ == '__main__': unittest.main()

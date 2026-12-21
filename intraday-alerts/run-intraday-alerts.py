@@ -212,6 +212,15 @@ def run_all(client, mode='preflight', emit=lambda d: print(json.dumps(d, ensure_
         raise RunnerError('; '.join(errors))
 
 
+def drain_notifications(client, emit):
+    data = client.request('/api/alerts/notification-drain', client.clock() + 25, {})
+    emit({'notificationQueue': {k: data.get(k) for k in ('pending', 'nextAt', 'blockedUntil', 'configurationBlocked', 'busy', 'counts')}, 'modelCalls': 0})
+    if data.get('blockedUntil') or data.get('configurationBlocked'):
+        return 0, 60
+    delay = retry_seconds(data.get('nextAt') or data.get('retryAt'), client.now())
+    return data.get('pending') or 0, max(15, delay or 15)
+
+
 def run_session(client, mode, emit=lambda d: print(json.dumps(d, ensure_ascii=False), flush=True)):
     start = client.now().astimezone(CN)
     minute = start.hour * 60 + start.minute
@@ -239,8 +248,25 @@ def run_session(client, mode, emit=lambda d: print(json.dumps(d, ensure_ascii=Fa
                 emit({'cycleFailed': str(error), 'checkpointRetained': True, 'modelCalls': 0})
         # Short waits allow shutdown; no model is used by this process.
         target = cycle + (SCAN_INTERVAL_SECONDS if in_session(now) else 60)
+        pending, next_drain = 0, client.clock()
+        if mode == 'live' and in_session(client.now()):
+            try:
+                pending, delay = drain_notifications(client, emit)
+                next_drain = client.clock() + delay
+            except RunnerError as error:
+                emit({'notificationQueueFailed': str(error), 'checkpointRetained': True, 'modelCalls': 0})
         while client.clock() < min(target, deadline):
-            client.sleep(min(60, target - client.clock(), deadline - client.clock()))
+            if pending and in_session(client.now()) and client.clock() >= next_drain:
+                try:
+                    pending, delay = drain_notifications(client, emit)
+                    next_drain = client.clock() + delay
+                except RunnerError as error:
+                    pending = 0
+                    emit({'notificationQueueFailed': str(error), 'checkpointRetained': True, 'modelCalls': 0})
+            remaining = min(target, deadline) - client.clock()
+            if remaining <= 0:
+                break
+            client.sleep(min(60, remaining, max(1, next_drain - client.clock()) if pending else 60))
 
 
 def main():
