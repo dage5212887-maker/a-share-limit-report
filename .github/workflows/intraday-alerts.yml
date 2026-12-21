@@ -11,6 +11,11 @@ on:
         default: preflight
         type: choice
         options: [preflight, shadow, live]
+      session:
+        description: 持续检查当前上午或下午交易时段，休市自动退出
+        required: true
+        default: true
+        type: boolean
   schedule:
     # Beijing 09:30-11:30, 13:00-15:00, weekdays; backend checks actual calendar.
     - cron: '10 1 * * 1-5'
@@ -52,8 +57,9 @@ jobs:
           ASHARE_SITE_SERVICE_TOKEN: ${{ secrets.ASHARE_SITE_SERVICE_TOKEN }}
           ALERT_MODE: ${{ github.event_name == 'push' && 'preflight' || inputs.mode || vars.ASHARE_ALERT_MODE || 'shadow' }}
           EVENT_NAME: ${{ github.event_name }}
+          SESSION_REQUESTED: ${{ inputs.session || false }}
         run: |
-          if [ "$EVENT_NAME" = schedule ]; then
+          if [ "$EVENT_NAME" = schedule ] || [ "$SESSION_REQUESTED" = true ]; then
             python3 intraday-alerts/run-intraday-alerts.py --mode "$ALERT_MODE" --session
           else
             python3 intraday-alerts/run-intraday-alerts.py --mode "$ALERT_MODE"
