@@ -99,9 +99,24 @@ class Client:
 def safe_summary(data):
     health = data.get('health') or {}
     return {**{k: data.get(k) for k in (
-        'mode', 'done', 'next', 'total', 'emitted', 'skipped', 'busy', 'cooldown',
+        'mode', 'done', 'next', 'total', 'emitted', 'skipped', 'busy', 'cooldown', 'nextAt',
         'historyDownloads', 'batchesProcessed', 'driverElapsedMs', 'checked', 'performance')},
         'health': {k: health.get(k) for k in ('status', 'checked', 'total', 'counts', 'issues', 'newIssues')}}
+
+
+def wait_short_cooldown(client, data, deadline, attempts, emit, pool):
+    """Honor the server boundary once; never turn a 1-second miss into 5 minutes."""
+    if not data.get('cooldown') or attempts:
+        return False
+    delay = retry_seconds(data.get('nextAt'), client.now())
+    if delay is None or delay > 30:
+        return False
+    delay = max(0.25, delay + 0.25)
+    if deadline - client.clock() < delay + 60 or not in_session(client.now() + dt.timedelta(seconds=delay)):
+        return False
+    emit({'pool': pool, 'cooldownWaitSeconds': round(delay, 3), 'resumeAt': data.get('nextAt'), 'modelCalls': 0})
+    client.sleep(delay)
+    return True
 
 
 def run(client, mode='preflight', budget=240, emit=lambda d: print(json.dumps(d, ensure_ascii=False), flush=True)):
@@ -133,7 +148,7 @@ def run(client, mode='preflight', budget=240, emit=lambda d: print(json.dumps(d,
         return
     if mode == 'live' and status.get('external', {}).get('config', {}).get('enabled') is not True:
         raise RunnerError('External live execution has not been enabled on the Site')
-    emitted, calls, backoffs = 0, 0, 0
+    emitted, calls, backoffs, cooldown_waits = 0, 0, 0, 0
     previous_call_seconds, continuation = 0, False
     while True:
         # Reserve time for persisted-progress readback and the next five-minute job.
@@ -150,6 +165,9 @@ def run(client, mode='preflight', budget=240, emit=lambda d: print(json.dumps(d,
         emit(safe_summary(data))
         if data.get('error'):
             raise RunnerError('Backend failed; inspect the private Site status')
+        if wait_short_cooldown(client, data, deadline, cooldown_waits, emit, 'original'):
+            cooldown_waits += 1
+            continue
         if data.get('done') or data.get('skipped') or data.get('cooldown'):
             break
         if data.get('busy') or data.get('retryAt'):
@@ -182,13 +200,16 @@ def run_continuation(client, mode='preflight', budget=115, emit=lambda d: print(
         raise RunnerError('Continuation calendar not ready; no history download started')
     if not status.get('initialized'):
         client.request('/api/continuation/sync', deadline, {})
-    calls = 0
+    calls, cooldown_waits = 0, 0
     while deadline - client.clock() > 55 and in_session(client.now()):
         data = client.request('/api/continuation/drive', deadline - 5, {'mode': mode})
         calls += 1
         emit({'pool': 'continuation', **safe_summary(data), 'modelCalls': 0})
         if data.get('error'):
             raise RunnerError('Continuation backend failed')
+        if wait_short_cooldown(client, data, deadline, cooldown_waits, emit, 'continuation'):
+            cooldown_waits += 1
+            continue
         if any(data.get(k) for k in ('done', 'skipped', 'cooldown', 'busy', 'retryAt')):
             break
     saved = client.request('/api/continuation/status?mode=' + mode, deadline)

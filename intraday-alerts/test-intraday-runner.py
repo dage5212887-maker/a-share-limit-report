@@ -148,6 +148,52 @@ class ContinuationRunnerTests(unittest.TestCase):
         self.assertTrue(any(t.hour==14 for t,_ in cycles));self.assertLessEqual(len(cycles),50)
 
 
+class CooldownBoundaryTests(unittest.TestCase):
+    def test_original_waits_until_explicit_server_boundary_then_scans(self):
+        final = {'mode': 'live', 'done': True, 'next': 29, 'total': 29}
+        cooldown = {'mode': 'live', 'done': True, 'cooldown': True, 'nextAt': (NOW + dt.timedelta(seconds=3)).isoformat()}
+        c = FakeClient([READY, cooldown, final, {'external': {'lastRun': final}}]); logs = []
+        r.run(c, 'live', budget=115, emit=logs.append)
+        self.assertEqual(c.waits, [1.25])
+        self.assertEqual([body for path, body in c.calls if path.endswith('external-drive')], [{'mode': 'live'}, {'mode': 'live'}])
+        self.assertEqual(logs[-1]['checkpoint']['next'], 29)
+
+    def test_continuation_uses_same_boundary_without_skipping_cycle(self):
+        ready = {'tradeDate': '2026-12-17', 'initialized': True}
+        cooldown = {'done': True, 'cooldown': True, 'nextAt': (NOW + dt.timedelta(seconds=3)).isoformat()}
+        c = FakeClient([ready, cooldown, {'done': True}, {'lastRun': {'done': True}}])
+        r.run_continuation(c, 'live', emit=lambda _: None)
+        self.assertEqual(c.waits, [1.25])
+        self.assertEqual(sum(path.endswith('/drive') for path, _ in c.calls), 2)
+
+    def test_long_missing_and_malformed_cooldown_do_not_poll(self):
+        for next_at in (None, 'invalid', (NOW + dt.timedelta(seconds=120)).isoformat()):
+            cooldown = {'mode': 'live', 'done': True, 'cooldown': True, 'nextAt': next_at}
+            c = FakeClient([READY, cooldown, {'external': {'lastRun': cooldown}}])
+            r.run(c, 'live', emit=lambda _: None)
+            self.assertEqual(c.waits, [])
+            self.assertEqual(sum(path.endswith('external-drive') for path, _ in c.calls), 1)
+
+    def test_repeated_cooldown_is_bounded_to_one_wait(self):
+        cooldown = {'mode': 'live', 'done': True, 'cooldown': True, 'nextAt': NOW.isoformat()}
+        c = FakeClient([READY, cooldown, cooldown, {'external': {'lastRun': cooldown}}])
+        r.run(c, 'live', emit=lambda _: None)
+        self.assertEqual(c.waits, [0.25])
+        self.assertEqual(sum(path.endswith('external-drive') for path, _ in c.calls), 2)
+
+    def test_short_budget_retains_checkpoint_without_wait(self):
+        cooldown = {'mode': 'live', 'done': True, 'cooldown': True, 'nextAt': NOW.isoformat()}
+        c = FakeClient([READY, cooldown, {'external': {'lastRun': cooldown}}])
+        r.run(c, 'live', budget=50, emit=lambda _: None)
+        self.assertEqual(c.waits, [])
+
+    def test_boundary_outside_trading_session_is_not_requested(self):
+        c = FakeClient([], NOW.replace(hour=11, minute=29, second=50))
+        data = {'cooldown': True, 'nextAt': c.now().replace(hour=11, minute=31, second=0).isoformat()}
+        self.assertFalse(r.wait_short_cooldown(c, data, 115, 0, lambda _: None, 'original'))
+        self.assertEqual(c.waits, [])
+
+
 class NotificationDrainTests(unittest.TestCase):
     def test_queue_drain_uses_no_quote_or_history_endpoints(self):
         c=FakeClient([{'pending':2,'nextAt':(NOW+dt.timedelta(seconds=15)).isoformat()}]);logs=[]
