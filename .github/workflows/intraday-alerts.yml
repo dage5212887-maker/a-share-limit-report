@@ -26,22 +26,28 @@ on:
     - cron: '0 7 * * 1-5'
 permissions:
   contents: read
-concurrency:
-  group: ashare-intraday-alerts
-  cancel-in-progress: false
 jobs:
-  scan:
+  wake:
+    name: Wake check
     # Manual setup verification is allowed while scheduled runs remain disabled.
     if: github.event_name == 'push' || github.event_name == 'workflow_dispatch' || vars.ASHARE_EXTERNAL_ENABLED == 'true'
     runs-on: ubuntu-latest
-    timeout-minutes: 360
+    timeout-minutes: 3
+    permissions:
+      contents: read
+      actions: read
+    outputs:
+      start: ${{ steps.guard.outputs.start }}
+      mode: ${{ steps.guard.outputs.mode }}
     steps:
       - uses: actions/checkout@11bd71901bbe5b1630ceea73d27597364c9af683 # v4.2.2
         with:
           persist-credentials: false
           sparse-checkout: intraday-alerts
       - name: Validate runner
-        run: python3 intraday-alerts/test-intraday-runner.py
+        run: |
+          python3 intraday-alerts/test-intraday-runner.py
+          python3 intraday-alerts/test-intraday-wake.py
       - name: Report scheduler settings
         env:
           SCHEDULE_ENABLED: ${{ vars.ASHARE_EXTERNAL_ENABLED }}
@@ -51,10 +57,31 @@ jobs:
           import json, os
           print(json.dumps({'scheduleEnabled': os.environ.get('SCHEDULE_ENABLED') == 'true', 'scheduleMode': 'live', 'modeSource': 'workflow configuration; Site permission is required', 'legacyModeVariable': os.environ.get('LEGACY_SCHEDULE_MODE')}))
           PY
+      - name: Avoid duplicate market sessions
+        id: guard
+        env:
+          GITHUB_TOKEN: ${{ github.token }}
+          ALERT_MODE: ${{ github.event_name == 'push' && 'preflight' || inputs.mode || 'live' }}
+        run: python3 intraday-alerts/guard-intraday-wake.py
+  scan:
+    name: ${{ needs.wake.outputs.mode == 'preflight' && 'Site access check' || format('Market session ({0})', needs.wake.outputs.mode) }}
+    needs: wake
+    if: needs.wake.outputs.start == 'true'
+    runs-on: ubuntu-latest
+    timeout-minutes: 360
+    # Read-only deploy checks must not wait behind an all-day live session.
+    concurrency:
+      group: ${{ needs.wake.outputs.mode == 'preflight' && 'ashare-intraday-preflight' || 'ashare-intraday-alerts' }}
+      cancel-in-progress: false
+    steps:
+      - uses: actions/checkout@11bd71901bbe5b1630ceea73d27597364c9af683 # v4.2.2
+        with:
+          persist-credentials: false
+          sparse-checkout: intraday-alerts
       - name: Run bounded cloud scan
         env:
           ASHARE_SITE_SERVICE_TOKEN: ${{ secrets.ASHARE_SITE_SERVICE_TOKEN }}
-          ALERT_MODE: ${{ github.event_name == 'push' && 'preflight' || inputs.mode || 'live' }}
+          ALERT_MODE: ${{ needs.wake.outputs.mode }}
           EVENT_NAME: ${{ github.event_name }}
           SESSION_REQUESTED: ${{ inputs.session || false }}
         run: |

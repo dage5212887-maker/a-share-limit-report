@@ -1,0 +1,35 @@
+{
+  "job": {
+    "title": "趋势跟踪台·自动唤醒",
+    "enabled": false,
+    "url": "https://api.github.com/repos/dage5212887-maker/a-share-limit-report/actions/workflows/intraday-alerts.yml/dispatches",
+    "requestMethod": 1,
+    "requestTimeout": 30,
+    "saveResponses": false,
+    "redirectSuccess": false,
+    "schedule": {
+      "timezone": "Asia/Shanghai",
+      "expiresAt": 0,
+      "hours": [9, 10, 11, 12, 13, 14],
+      "minutes": [0, 10, 20, 30, 40, 50],
+      "wdays": [1, 2, 3, 4, 5],
+      "mdays": [-1],
+      "months": [-1]
+    },
+    "extendedData": {
+      "headers": {
+        "Accept": "application/vnd.github+json",
+        "Content-Type": "application/json",
+        "X-GitHub-Api-Version": "2022-11-28",
+        "Authorization": "Bearer REPLACE_ONLY_IN_PRIVATE_SCHEDULER_SETTINGS"
+      },
+      "body": "{\"ref\":\"main\",\"inputs\":{\"mode\":\"live\",\"session\":\"true\"}}"
+    },
+    "notification": {
+      "onFailure": false,
+      "onSuccess": false,
+      "onDisable": false,
+      "mode": 0
+    }
+  }
+}
