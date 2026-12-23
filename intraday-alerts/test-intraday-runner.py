@@ -194,6 +194,47 @@ class CooldownBoundaryTests(unittest.TestCase):
         self.assertEqual(c.waits, [])
 
 
+class SharedRoundBudgetTests(unittest.TestCase):
+    def exercise(self, durations, *, now=NOW, fail_second=False):
+        from unittest.mock import patch
+        c = FakeClient([], now); calls = []; completed = []
+        def original(client, mode, budget, emit):
+            count = sum(name == 'original' for name, _ in calls)
+            calls.append(('original', budget)); client.elapsed += durations[0] if count == 0 else 20
+            if count: completed.append('original')
+            return {'continuationPending': count == 0}
+        def continuation(client, mode, budget, emit):
+            calls.append(('continuation', budget)); client.elapsed += durations[1]
+            if fail_second: raise r.RunnerError('second pool unavailable')
+            completed.append('continuation'); return {'continuationPending': False}
+        with patch.object(r, 'run', original), patch.object(r, 'run_continuation', continuation):
+            if fail_second:
+                with self.assertRaisesRegex(r.RunnerError, 'second pool unavailable'): r.run_all(c, 'live', emit=lambda _: None)
+            else: r.run_all(c, 'live', emit=lambda _: None)
+        return c, calls, completed
+
+    def test_measured_partial_round_can_use_idle_time_after_other_pool(self):
+        # The observed closing round used ~62s + ~88s, yet left 5 stocks pending.
+        c, calls, completed = self.exercise((62, 88))
+        self.assertEqual([name for name, _ in calls], ['original', 'continuation', 'original'])
+        self.assertEqual(set(completed), {'original', 'continuation'})
+        self.assertLessEqual(c.elapsed, 240)
+        self.assertLessEqual(calls[-1][1], 240 - 62 - 88)
+
+    def test_no_additional_work_when_both_budgets_are_used(self):
+        _, calls, _ = self.exercise((110, 110))
+        self.assertEqual(len(calls), 2)
+
+    def test_donation_never_reopens_the_market_after_close(self):
+        _, calls, _ = self.exercise((62, 88), now=NOW.replace(hour=14, minute=58, second=30))
+        self.assertEqual(len(calls), 2)
+
+    def test_one_pool_failure_preserves_progress_in_the_other_and_reports_failure(self):
+        _, calls, completed = self.exercise((62, 10), fail_second=True)
+        self.assertEqual([name for name, _ in calls], ['original', 'continuation', 'original'])
+        self.assertIn('original', completed)
+
+
 class NotificationDrainTests(unittest.TestCase):
     def test_queue_drain_uses_no_quote_or_history_endpoints(self):
         c=FakeClient([{'pending':2,'nextAt':(NOW+dt.timedelta(seconds=15)).isoformat()}]);logs=[]

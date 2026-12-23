@@ -181,10 +181,12 @@ def run(client, mode='preflight', budget=240, emit=lambda d: print(json.dumps(d,
     saved = status.get('external', {}).get('lastRun') or {}
     if calls and saved.get('mode') != mode:
         raise RunnerError('External checkpoint readback failed')
-    emit({'mode': mode, 'driverCalls': calls, 'emitted': emitted,
+    summary = {'mode': mode, 'driverCalls': calls, 'emitted': emitted,
           'elapsedSeconds': round(client.clock() - started, 2), 'budgetSeconds': budget,
           'continuationPending': continuation and saved.get('done') is not True, 'modelCalls': 0,
-          'checkpoint': safe_summary(saved)})
+          'checkpoint': safe_summary(saved)}
+    emit(summary)
+    return summary
 
 
 def run_continuation(client, mode='preflight', budget=115, emit=lambda d: print(json.dumps(d, ensure_ascii=False), flush=True)):
@@ -213,19 +215,39 @@ def run_continuation(client, mode='preflight', budget=115, emit=lambda d: print(
         if any(data.get(k) for k in ('done', 'skipped', 'cooldown', 'busy', 'retryAt')):
             break
     saved = client.request('/api/continuation/status?mode=' + mode, deadline)
-    emit({'pool': 'continuation', 'calls': calls, 'checkpoint': safe_summary(saved.get('lastRun') or {}), 'modelCalls': 0})
+    summary = {'pool': 'continuation', 'calls': calls,
+               'continuationPending': calls > 0 and data.get('done') is False and not any(data.get(k) for k in ('skipped', 'cooldown', 'busy', 'retryAt')),
+               'checkpoint': safe_summary(saved.get('lastRun') or {}), 'modelCalls': 0}
+    emit(summary)
+    return summary
 
 
 def run_all(client, mode='preflight', emit=lambda d: print(json.dumps(d, ensure_ascii=False), flush=True)):
     if mode != 'preflight' and not in_session(client.now()):
         emit({'skipped': 'outside trading sessions', 'modelCalls': 0})
         return
-    errors = []
+    errors, pending = [], []
+    deadline = client.clock() + 240
     # Separate budgets prevent one pool from starving the other. Existing server
     # checkpoints resume uncompleted stocks in the next cycle.
     for task in (run, run_continuation):
         try:
-            task(client, mode, budget=115, emit=emit)
+            result = task(client, mode, budget=115, emit=emit)
+            if result and result.get('continuationPending'):
+                pending.append(task)
+        except RunnerError as error:
+            errors.append(str(error))
+            emit({'poolFailed': task.__name__, 'reason': str(error), 'modelCalls': 0})
+    # Both pools receive their initial fair budgets first. Donate unused time
+    # only to explicit unfinished checkpoints, at most once per pool, and never
+    # extend the shared 240-second round or reopen a completed/cooling pool.
+    for task in pending:
+        remaining = deadline - client.clock()
+        if mode == 'preflight' or remaining < 60 or not in_session(client.now()):
+            break
+        emit({'poolResuming': task.__name__, 'unusedBudgetSeconds': round(remaining, 2), 'modelCalls': 0})
+        try:
+            task(client, mode, budget=min(115, remaining), emit=emit)
         except RunnerError as error:
             errors.append(str(error))
             emit({'poolFailed': task.__name__, 'reason': str(error), 'modelCalls': 0})
