@@ -251,4 +251,16 @@ class NotificationDrainTests(unittest.TestCase):
         self.assertEqual(len(cycles),1);self.assertEqual(len(c.calls),2)
         self.assertTrue(all(path=='/api/alerts/notification-drain' for path,_ in c.calls))
 
+class PlatformWarmupTests(unittest.TestCase):
+    def test_premarket_preparation_is_bounded_and_stops_when_ready(self):
+        c=FakeClient([{'done':False,'total':12},{'done':True,'total':12}],NOW.replace(hour=9,minute=10))
+        self.assertTrue(r.prepare_platforms(c,50,lambda _:None))
+        self.assertEqual(c.calls,[('/api/alerts/platform-prepare',{'limit':3})]*2)
+    def test_intraday_and_lunch_never_prepare_history(self):
+        for when in [NOW,NOW.replace(hour=12),NOW.replace(hour=9,minute=30)]:
+            c=FakeClient([],when);self.assertFalse(r.prepare_platforms(c,50,lambda _:None));self.assertEqual(c.calls,[])
+    def test_backoff_or_unready_pool_does_not_loop(self):
+        for data in [{'busy':True},{'done':False,'reason':'pool pending'},{'total':4,'retryAt':'later'}]:
+            c=FakeClient([data],NOW.replace(hour=9,minute=10));self.assertFalse(r.prepare_platforms(c,50,lambda _:None));self.assertEqual(len(c.calls),1)
+
 if __name__ == '__main__': unittest.main()

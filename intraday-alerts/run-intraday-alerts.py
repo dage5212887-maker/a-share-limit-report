@@ -264,6 +264,21 @@ def drain_notifications(client, emit):
     return data.get('pending') or 0, max(15, delay or 15)
 
 
+def prepare_platforms(client, deadline, emit):
+    """Bounded premarket preparation only; never fetch history during market scans."""
+    for _ in range(4):
+        now = client.now().astimezone(CN)
+        if now.hour != 9 or not (10 <= now.minute < 30) or deadline - client.clock() < 12:
+            return False
+        data = client.request('/api/alerts/platform-prepare', deadline, {'limit': 3})
+        emit({'platformPreparation': {k: data.get(k) for k in ('asof', 'done', 'total', 'processed', 'ready', 'pending', 'reason')}, 'modelCalls': 0})
+        if data.get('done') is True:
+            return True
+        if data.get('busy') or data.get('retryAt') or not data.get('total'):
+            return False
+    return False
+
+
 def run_session(client, mode, emit=lambda d: print(json.dumps(d, ensure_ascii=False), flush=True)):
     start = client.now().astimezone(CN)
     minute = start.hour * 60 + start.minute
@@ -278,12 +293,18 @@ def run_session(client, mode, emit=lambda d: print(json.dumps(d, ensure_ascii=Fa
     emit({'sessionScope': 'through-afternoon-close', 'startedAt': start.isoformat(),
           'stopAt': close.isoformat(), 'intervalSeconds': SCAN_INTERVAL_SECONDS,
           'lunchRequests': 0, 'modelCalls': 0})
+    platform_prepared = False
     while client.clock() < deadline:
         now = client.now().astimezone(CN)
         current = now.hour * 60 + now.minute
         if now.date() != start.date() or current >= end_minute:
             return
         cycle = client.clock()
+        if mode == 'live' and 550 <= current < 570 and not platform_prepared:
+            try:
+                platform_prepared = prepare_platforms(client, min(deadline, cycle + 50), emit)
+            except RunnerError as error:
+                emit({'platformPreparationFailed': str(error), 'checkpointRetained': True, 'modelCalls': 0})
         if in_session(now):
             try:
                 run_all(client, mode, emit)
